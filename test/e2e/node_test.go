@@ -22,14 +22,24 @@
 package e2e
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-const providerIDPrefix = "external-cloudstack://"
+const (
+	providerIDPrefix = "external-cloudstack://"
+	shutdownTaint    = "node.cloudprovider.kubernetes.io/shutdown"
+
+	// runningVMHold is how long a NotReady node whose VM runs must stay
+	// untainted. It spans several node monitor periods of the CCM.
+	runningVMHold = 30 * time.Second
+)
 
 // TestNode_Initialized asserts the CCM removed the uninitialized taint from
 // every node.
@@ -133,4 +143,91 @@ func TestNode_InternalIP(t *testing.T) {
 				node.Name, internalIP, vm.Nic[0].Ipaddress)
 		}
 	}
+}
+
+// TestNode_Shutdown asserts the CCM taints a NotReady node as shut down once
+// its CloudStack VM is stopped, keeps the node, and removes the taint when the
+// node is Ready again. A NotReady node whose VM still runs may only be
+// unreachable, so it must stay untainted.
+//
+// Stopping a simulator VM leaves its kind node running, so the test stops the
+// node's kubelet to make it NotReady, the way a real VM stop would.
+func TestNode_Shutdown(t *testing.T) {
+	f := NewFramework(t)
+	node := shutdownCandidate(f)
+	vm, err := f.VMByName(node.Name)
+	if err != nil || vm == nil {
+		t.Fatalf("looking up VM for node %s: %v", node.Name, err)
+	}
+	if vm.State != "Running" {
+		t.Fatalf("VM %s is %s, want Running", node.Name, vm.State)
+	}
+
+	t.Cleanup(func() { restoreNode(f, node.Name, vm.Id) })
+	if err := kubelet(node.Name, "stop"); err != nil {
+		t.Fatal(err)
+	}
+	f.WaitForNode(node.Name, "to go NotReady", func(n *corev1.Node) bool { return !nodeReady(n) })
+
+	deadline := time.Now().Add(runningVMHold)
+	for time.Now().Before(deadline) {
+		if hasTaint(f.Node(node.Name), shutdownTaint) {
+			t.Fatalf("node %s got the shutdown taint while its VM was running", node.Name)
+		}
+		time.Sleep(nodeSyncInterval)
+	}
+
+	f.StopVM(vm.Id)
+	f.WaitForNode(node.Name, "to get the shutdown taint", func(n *corev1.Node) bool { return hasTaint(n, shutdownTaint) })
+
+	restoreNode(f, node.Name, vm.Id)
+	f.WaitForNode(node.Name, "to lose the shutdown taint", func(n *corev1.Node) bool { return !hasTaint(n, shutdownTaint) })
+	if got := f.Node(node.Name).UID; got != node.UID {
+		t.Errorf("node %s was deleted and registered again: UID %s, want %s", node.Name, got, node.UID)
+	}
+}
+
+// shutdownCandidate returns a Ready worker that does not run the CCM, so the
+// CCM keeps running while the node is down. It skips the test when the nodes
+// are not kind containers, because the kubelet is stopped with docker exec.
+func shutdownCandidate(f *Framework) corev1.Node {
+	f.T.Helper()
+	pods, err := f.K8s.CoreV1().Pods("kube-system").List(context.Background(),
+		metav1.ListOptions{LabelSelector: "k8s-app=cloud-controller-manager"})
+	if err != nil {
+		f.T.Fatalf("listing CCM pods: %v", err)
+	}
+	ccmNodes := map[string]bool{}
+	for _, pod := range pods.Items {
+		ccmNodes[pod.Spec.NodeName] = true
+	}
+	for _, node := range f.Nodes() {
+		if !kindNode(node.Name) {
+			f.T.Skipf("node %s is not a local kind container; this test stops its kubelet with docker exec", node.Name)
+		}
+		if _, controlPlane := node.Labels["node-role.kubernetes.io/control-plane"]; controlPlane {
+			continue
+		}
+		if !ccmNodes[node.Name] && nodeReady(&node) {
+			return node
+		}
+	}
+	f.T.Fatal("no Ready worker node without the CCM pod")
+	return corev1.Node{}
+}
+
+// restoreNode starts the node's VM and kubelet and waits for the node to be
+// Ready. It runs as cleanup too, so it does nothing that is already done.
+func restoreNode(f *Framework, name, vmID string) {
+	f.T.Helper()
+	state, err := f.VMState(vmID)
+	if err != nil {
+		f.T.Errorf("getting state of VM %s: %v", vmID, err)
+	} else if state == "Stopped" {
+		f.StartVM(vmID)
+	}
+	if err := kubelet(name, "start"); err != nil {
+		f.T.Error(err)
+	}
+	f.WaitForNode(name, "to be Ready", nodeReady)
 }

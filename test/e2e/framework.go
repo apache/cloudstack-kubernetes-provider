@@ -41,6 +41,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -58,6 +59,9 @@ import (
 const (
 	lbSyncTimeout  = 3 * time.Minute
 	lbSyncInterval = 3 * time.Second
+
+	nodeSyncTimeout  = 3 * time.Minute
+	nodeSyncInterval = 2 * time.Second
 
 	// resyncAnnotation is changed by ResyncAndWait to make the service controller sync a Service
 	// again. The CCM ignores it.
@@ -693,6 +697,89 @@ func (f *Framework) Nodes() []corev1.Node {
 		f.T.Fatalf("listing nodes: %v", err)
 	}
 	return nodes.Items
+}
+
+// Node returns the named node, failing the test if it cannot be read.
+func (f *Framework) Node(name string) *corev1.Node {
+	f.T.Helper()
+	node, err := f.K8s.CoreV1().Nodes().Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		f.T.Fatalf("getting node %s: %v", name, err)
+	}
+	return node
+}
+
+// nodeReady reports whether the node's Ready condition is True.
+func nodeReady(node *corev1.Node) bool {
+	for _, c := range node.Status.Conditions {
+		if c.Type == corev1.NodeReady {
+			return c.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
+// hasTaint reports whether the node carries a taint with the given key.
+func hasTaint(node *corev1.Node, key string) bool {
+	for _, taint := range node.Spec.Taints {
+		if taint.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// WaitForNode waits until cond holds for the named node.
+func (f *Framework) WaitForNode(name, desc string, cond func(*corev1.Node) bool) {
+	f.T.Helper()
+	f.Eventually(nodeSyncTimeout, nodeSyncInterval, fmt.Sprintf("node %s %s", name, desc),
+		func() (bool, error) {
+			node, err := f.K8s.CoreV1().Nodes().Get(context.Background(), name, metav1.GetOptions{})
+			if err != nil {
+				return false, err
+			}
+			return cond(node), nil
+		})
+}
+
+// kindNode reports whether the node is a local kind container, so kubelet can reach it.
+func kindNode(name string) bool {
+	return exec.Command("docker", "inspect", "--type", "container", name).Run() == nil
+}
+
+// kubelet runs `systemctl <action> kubelet` in a kind node's container.
+func kubelet(node, action string) error {
+	out, err := exec.Command("docker", "exec", node, "systemctl", action, "kubelet").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s kubelet on %s: %w: %s", action, node, err, out)
+	}
+	return nil
+}
+
+// VMState returns the state of a CloudStack VM, such as Running or Stopped.
+func (f *Framework) VMState(id string) (string, error) {
+	vm, _, err := f.CS.VirtualMachine.GetVirtualMachineByID(id, cloudstack.WithProject(f.ProjectID))
+	if err != nil {
+		return "", err
+	}
+	return vm.State, nil
+}
+
+// StopVM stops a CloudStack VM and waits for the job to finish.
+func (f *Framework) StopVM(id string) {
+	f.T.Helper()
+	if _, err := f.CS.VirtualMachine.StopVirtualMachine(f.CS.VirtualMachine.NewStopVirtualMachineParams(id)); err != nil {
+		f.T.Fatalf("stopping VM %s: %v", id, err)
+	}
+}
+
+// StartVM starts a CloudStack VM and waits for the job to finish. It reports
+// failure with Errorf because it also runs from t.Cleanup.
+func (f *Framework) StartVM(id string) {
+	f.T.Helper()
+	if _, err := f.CS.VirtualMachine.StartVirtualMachine(f.CS.VirtualMachine.NewStartVirtualMachineParams(id)); err != nil {
+		f.T.Errorf("starting VM %s: %v", id, err)
+	}
 }
 
 // UpdateService applies mutate to the latest version of the service and
