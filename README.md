@@ -75,6 +75,11 @@ You can then use the provided example [deployment.yaml](/deployment.yaml) to dep
 kubectl apply -f deployment.yaml
 ```
 
+The controller runs only on control-plane nodes: nodes labelled `node-role.kubernetes.io/control-plane`, or
+`node-role.kubernetes.io/master` on older clusters. If your control-plane nodes carry neither label, change the
+`affinity` block to match them; if your control plane is not registered as nodes, remove it so that the controller can
+run on a worker.
+
 ### Protocols
 
 This CCM supports TCP, UDP and [TCP-Proxy](https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt) LoadBalancer deployments.
