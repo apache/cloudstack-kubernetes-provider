@@ -117,7 +117,7 @@ done <"${E2E_OUT}/node-ips"
 
 # Re-point the CCM at the project and restart it.
 E2E_PROJECT_ID="$project_id" "${E2E_ROOT}/40-ccm-deploy.sh"
-kubectl -n kube-system rollout restart deployment/cloud-controller-manager
-kubectl -n kube-system rollout status deployment/cloud-controller-manager --timeout=180s
+kubectl -n kube-system rollout restart daemonset/cloud-controller-manager
+kubectl -n kube-system rollout status daemonset/cloud-controller-manager --timeout=180s
 
 log "VPC topology ready (project ${project_id}, tier ${tier_id}, acl ${acl_id})"

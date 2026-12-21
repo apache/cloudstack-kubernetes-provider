@@ -22,6 +22,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 source "${E2E_ROOT}/lib/log.sh"
+source "${E2E_ROOT}/lib/ccm.sh"
 
 # shellcheck source=/dev/null
 source "${E2E_OUT}/keys.env" 2>/dev/null || die "missing ${E2E_OUT}/keys.env — run 10-simulator-up.sh first"
@@ -68,24 +69,17 @@ kubectl -n kube-system create secret generic cloudstack-secret \
     --from-file=cloud-config="${E2E_OUT}/cloud-config" \
     --dry-run=client -o yaml | kubectl apply -f -
 
-# Adjust the stock manifest for e2e before applying it: local image, no leader
-# election (single replica, faster startup), verbose logs, and enough CPU that
-# informer startup is not throttled on shared runners. Applying it unchanged
-# first would start the released image, which can keep running for its whole
-# 30s grace period and reconcile the test Services next to the build under test.
-kubectl create --dry-run=client -o json -f "${REPO_ROOT}/deployment.yaml" |
-    jq -s --arg image "$CCM_IMAGE" '{apiVersion: "v1", kind: "List", items: map(
-        if .kind != "Deployment" then . else
-            .spec.template.spec.containers[0] |= (
-                .image = $image
-                | .imagePullPolicy = "Never"
-                | .args = ["--cloud-provider=external-cloudstack", "--cloud-config=/config/cloud-config",
-                           "--leader-elect=false", "--v=4"]
-                | .resources = {requests: {cpu: "100m", memory: "128Mi"}, limits: {cpu: "1", memory: "512Mi"}})
-        end)}' |
-    kubectl apply -f -
+# Change the stock manifest for e2e before applying it (see ccm_manifest), and
+# turn off leader election: the kind cluster has one control-plane node, so one
+# pod, and it starts faster. Applying it unchanged first would start the
+# released image, which can keep running for its whole 30s grace period and
+# reconcile the test Services next to the build under test.
+ccm_manifest false | kubectl apply -f -
+# A reused cluster may still run the Deployment of an earlier deployment.yaml,
+# which would keep the DaemonSet's pod off port 10258.
+kubectl -n kube-system delete deployment cloud-controller-manager --ignore-not-found
 
-kubectl -n kube-system rollout status deployment/cloud-controller-manager --timeout=180s
+kubectl -n kube-system rollout status daemonset/cloud-controller-manager --timeout=180s
 
 nodes_initialized() {
     local taints

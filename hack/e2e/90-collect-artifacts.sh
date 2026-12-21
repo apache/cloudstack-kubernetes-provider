@@ -33,7 +33,7 @@ docker logs "$SIM_NAME" >"${ART}/simulator.log" 2>&1
 
 # kubectl logs may stop working once the CCM rewrites node addresses, so fall
 # back to reading container logs on the control-plane node directly.
-if ! kubectl -n kube-system logs deployment/cloud-controller-manager --tail=-1 \
+if ! kubectl -n kube-system logs daemonset/cloud-controller-manager --tail=-1 \
     >"${ART}/ccm.log" 2>&1; then
     docker exec "${KIND_CLUSTER}-control-plane" bash -c \
         'crictl ps -a --name cloud-controller-manager -q | head -1 | xargs -r crictl logs' \

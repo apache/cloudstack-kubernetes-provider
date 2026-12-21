@@ -128,22 +128,16 @@ subjects:
   namespace: kube-system
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: DaemonSet
 metadata:
   labels:
     k8s-app: cloud-controller-manager
   name: cloud-controller-manager
   namespace: kube-system
 spec:
-  replicas: 1
   selector:
     matchLabels:
       k8s-app: cloud-controller-manager
-  strategy:
-    rollingUpdate:
-      maxSurge: 0
-      maxUnavailable: 1
-    type: RollingUpdate
   template:
     metadata:
       labels:
@@ -173,8 +167,8 @@ spec:
       hostNetwork: true
       # use the node's resolver: CoreDNS may not be running before the nodes are initialised
       dnsPolicy: Default
-      # control-plane nodes only: a single replica on a worker goes down with that worker,
-      # just when the CCM has to update the node and the load balancers
+      # one pod per control-plane node; leader election makes one of them active.
+      # Workers are the nodes that get stopped, drained and replaced.
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -198,9 +192,6 @@ spec:
         value: "true"
         effect: NoSchedule
       - key: node.kubernetes.io/not-ready
-        operator: Exists
-        effect: NoSchedule
-      - key: node.kubernetes.io/network-unavailable
         operator: Exists
         effect: NoSchedule
       - key: node-role.kubernetes.io/control-plane
