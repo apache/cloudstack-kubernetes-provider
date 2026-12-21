@@ -75,6 +75,32 @@ You can then use the provided example [deployment.yaml](/deployment.yaml) to dep
 kubectl apply -f deployment.yaml
 ```
 
+The controller runs as a DaemonSet with one pod on each control-plane node: nodes labelled
+`node-role.kubernetes.io/control-plane`, or `node-role.kubernetes.io/master` on older clusters. Leader election makes
+one pod active. If its node fails, a pod on another control-plane node takes over once the lease expires, after about
+15 seconds. A drain with `--ignore-daemonsets` leaves the pod running.
+
+If your control-plane nodes carry neither label, change the `affinity` block to match them. If your control plane is
+not registered as nodes, the DaemonSet runs no pods and shows none as Pending. Label the nodes that should run the
+controller and match that label in the `affinity` block instead. Removing the block runs a pod on every node.
+
+The pods use the host network and the node's resolver (`dnsPolicy: Default`), because they start before the CNI and
+CoreDNS. The `api-url` must therefore resolve and be reachable from the node; a cluster Service name does not work.
+Each pod listens on port 10258 on its node.
+
+#### Upgrading from a Deployment
+
+Earlier versions of `deployment.yaml` ran the controller as a Deployment. `kubectl apply` creates the DaemonSet and
+leaves the Deployment running. Its pod keeps the leader lease, so the new pods never take over. If it runs on the host
+network, it also holds port 10258, and the new pod on that node stays Pending. Delete the Deployment after the apply:
+
+```bash
+kubectl apply -f deployment.yaml
+kubectl -n kube-system delete deployment cloud-controller-manager
+```
+
+A DaemonSet pod takes the lease once the old pod's lease expires.
+
 ### Protocols
 
 This CCM supports TCP, UDP and [TCP-Proxy](https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt) LoadBalancer deployments.

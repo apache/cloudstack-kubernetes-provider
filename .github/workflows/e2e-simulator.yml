@@ -149,6 +149,9 @@ jobs:
       - name: Deploy the cloud controller manager
         run: hack/e2e/40-ccm-deploy.sh
 
+      - name: Upgrade the cloud controller manager from a Deployment
+        run: hack/e2e/45-ccm-upgrade.sh
+
       # These go through the make targets rather than repeating the commands,
       # so CI and a local run cannot drift apart -- in particular the API
       # endpoint is derived from SIM_HOST_PORT in one place.

@@ -241,10 +241,10 @@ Generates two `cloud-config` files that differ **only in `api-url`**:
 * `hack/e2e/_out/cloud-config-host` — used when you run the CCM as a host
   process, pointing at `http://localhost:8080/client/api`.
 
-The in-cluster config must use the simulator's **IP address**, not its
-container name or network alias: pods have their own network namespace and
-cannot reach Docker's embedded DNS resolver, and `host.docker.internal` does
-not exist on Linux Docker Engine.
+The in-cluster config uses the simulator's **IP address**, not its
+container name or network alias. The CCM runs on the host network with the
+kind node's resolver, and an IP works whatever DNS that node is given;
+`host.docker.internal` does not exist on Linux Docker Engine.
 
 Both configs set `zone` explicitly. If `zone` is empty the CCM tries to
 detect it by looking up its own pod, which cannot work when running as a host
@@ -253,13 +253,24 @@ process.
 The script then loads the image into kind and applies the repository's
 [`deployment.yaml`](../deployment.yaml), changed for testing before it is
 applied: the local image with `imagePullPolicy: Never`, `--leader-elect=false`
-(single replica, faster startup), `--v=4` for useful logs, and higher CPU
+(one control-plane node, so one pod, and faster startup), `--v=4` for useful logs, and higher CPU
 limits — the stock manifest's `limits.cpu: 50m` throttles informer startup
 badly on shared CI runners. Applying the stock manifest first would start the
 released image, which can keep running for its 30s grace period and reconcile
 the test Services next to the build under test.
 
 Finally it waits for every node to lose the uninitialized taint.
+
+### 5. `45-ccm-upgrade.sh` — upgrade from a Deployment
+
+Replaces the DaemonSet with the single-replica Deployment that earlier
+versions of `deployment.yaml` shipped, then upgrades it the way the README
+says. It does this from a Deployment on the pod network and from one on the
+host network. Each time it checks that the Deployment keeps the leader lease
+after the DaemonSet is applied, and that a DaemonSet pod takes the lease once
+the Deployment is deleted. On the host network the DaemonSet's pod waits for
+port 10258 until then. The DaemonSet is left running with leader election
+on. CI runs this step; `make e2e-up` does not.
 
 ## Running the CCM as a host process
 
@@ -276,11 +287,12 @@ make
     --v=4
 ```
 
-If the in-cluster CCM is already running, scale it down first so the two do
-not fight over the same services:
+If the in-cluster CCM is already running, delete it first so the two do not
+fight over the same services. A DaemonSet cannot be scaled down;
+`40-ccm-deploy.sh` brings it back.
 
 ```bash
-kubectl -n kube-system scale deployment/cloud-controller-manager --replicas=0
+kubectl -n kube-system delete daemonset/cloud-controller-manager
 ```
 
 ### Debugging
