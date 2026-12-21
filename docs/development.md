@@ -381,6 +381,10 @@ Each test creates its own namespace and cleans up after itself. Because load
 balancer provisioning is asynchronous, all assertions poll rather than
 assuming immediate consistency.
 
+`TestNode_Shutdown` stops a worker's kubelet with `docker exec` and its
+CloudStack VM, then starts both again. It skips when the nodes are not local
+kind containers.
+
 The VPC tests count every rule on their port in the tier's ACL list, and some
 create rules of their own on 8080 and 8085 the way an operator would, deleting
 them on cleanup. They stop at once if a rule for their port is left over from

@@ -165,9 +165,21 @@ func (cs *CSCloud) InstanceExistsByProviderID(ctx context.Context, providerID st
 	return true, nil
 }
 
-// InstanceShutdownByProviderID returns true if the instance is in safe state to detach volumes
+// InstanceShutdownByProviderID returns true if the instance is stopped.
 func (cs *CSCloud) InstanceShutdownByProviderID(ctx context.Context, providerID string) (bool, error) {
-	return false, cloudprovider.NotImplemented
+	instance, count, err := cs.client.VirtualMachine.GetVirtualMachineByID(
+		cs.getInstanceIDFromProviderID(providerID),
+		cloudstack.WithProject(cs.projectID),
+	)
+	if err != nil {
+		if count == 0 {
+			return false, cloudprovider.InstanceNotFound
+		}
+		return false, fmt.Errorf("error retrieving instance state: %v", err)
+	}
+
+	// Stopping is not shut down: the guest may still be running and writing to its volumes.
+	return instance.State == "Stopped", nil
 }
 
 func (cs *CSCloud) InstanceExists(ctx context.Context, node *corev1.Node) (bool, error) {
@@ -180,8 +192,14 @@ func (cs *CSCloud) InstanceExists(ctx context.Context, node *corev1.Node) (bool,
 	return cs.InstanceExistsByProviderID(ctx, providerID)
 }
 
+// InstanceShutdown returns true if the node's instance is stopped.
 func (cs *CSCloud) InstanceShutdown(ctx context.Context, node *corev1.Node) (bool, error) {
-	return false, cloudprovider.NotImplemented
+	providerID, err := cs.InstanceID(ctx, types.NodeName(node.Name))
+	if err != nil {
+		return false, err
+	}
+
+	return cs.InstanceShutdownByProviderID(ctx, providerID)
 }
 
 func (cs *CSCloud) InstanceMetadata(ctx context.Context, node *corev1.Node) (*cloudprovider.InstanceMetadata, error) {
